@@ -1,0 +1,12 @@
+build/
+.cache/
+compile_commands.json
+*.o
+*.obj
+*.a
+*.tmp
+*.output
+output.hex
+riscv_sim
+riscv_asm
+tests

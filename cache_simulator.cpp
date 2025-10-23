@@ -1,8 +1,13 @@
 #include "cache_simulator.h"
+#include "replacement_policy.h"
 #include <iomanip>
 using namespace std;
 
-cache *enableCache(string file_name)
+cache::cache(cache &&) noexcept = default;
+cache &cache::operator=(cache &&) noexcept = default;
+cache::~cache() = default;
+
+unique_ptr<cache> enableCache(const string &file_name)
 {
     ifstream file(file_name);
     string line;
@@ -33,7 +38,7 @@ cache *enableCache(string file_name)
             break;
         default:
             cout << "Invalid file format" << endl;
-            return NULL;
+            return nullptr;
         }
         i++;
     }
@@ -43,23 +48,23 @@ cache *enableCache(string file_name)
     {
         associativity = cache_size / block_size;
     }
-    cache *newCache = new cache(cache_size, block_size, associativity, write_back_policy, replacement_policy);
+    auto newCache = make_unique<cache>(cache_size, block_size, associativity, write_back_policy, replacement_policy);
+    newCache->policy = makeReplacementPolicy(replacement_policy);
     int num_sets = cache_size / (block_size * associativity);
-    for (int i = 0; i < num_sets; i++)
+    for (int s = 0; s < num_sets; s++)
     {
-        vector<cache_line *> temp;
+        vector<unique_ptr<cache_line> > temp;
         for (int j = 0; j < associativity; j++)
         {
-            cache_line *newLine = new cache_line(block_size);
-            temp.push_back(newLine);
+            temp.push_back(make_unique<cache_line>(block_size));
         }
-        newCache->table[i] = temp;
+        newCache->table[s] = std::move(temp);
     }
 
     return newCache;
 }
 
-void printCacheStatus(cache *newCache)
+void printCacheStatus(const cache *newCache)
 {
     cout << "Cache Size: " << newCache->cache_size << endl;
     cout << "Block Size: " << newCache->block_size << endl;
@@ -70,16 +75,17 @@ void printCacheStatus(cache *newCache)
 
 void invalidateCache(cache *newCache)
 {
-    for (auto it = newCache->table.begin(); it != newCache->table.end(); it++)
+    for (auto &[setIndex, lines] : newCache->table)
     {
-        for (int i = 0; i < it->second.size(); i++)
+        (void)setIndex;
+        for (auto &line : lines)
         {
-            it->second[i]->setValid(false);
+            line->setValid(false);
         }
     }
 }
 
-void printCacheStats(cache *newCache)
+void printCacheStats(const cache *newCache)
 {
     cout << "D-cache statistics:";
     cout << " Accesses=" << newCache->hits + newCache->misses;
@@ -88,20 +94,20 @@ void printCacheStats(cache *newCache)
     cout << " ,Hit Rate=" << fixed << setprecision(2) << (((newCache->hits + newCache->misses) != 0) ? ((float)(newCache->hits) / (newCache->hits + newCache->misses)) : 0) << endl;
 }
 
-void dumpCache(cache *newCache, string file_name)
+void dumpCache(const cache *newCache, const string &file_name)
 {
     ofstream file(file_name);
 
-    for (auto it = newCache->table.begin(); it != newCache->table.end(); it++)
+    for (const auto &[setIndex, lines] : newCache->table)
     {
-        for (int i = 0; i < it->second.size(); i++)
+        for (const auto &line : lines)
         {
-            if (it->second[i]->valid)
+            if (line->valid)
             {
-                file << "Set: 0x" << hex << it->first;
+                file << "Set: 0x" << hex << setIndex;
                 file << " ,Tag: 0x";
-                file << hex << stoul(it->second[i]->tag, 0, 2);
-                if (it->second[i]->dirty)
+                file << hex << stoul(line->tag, 0, 2);
+                if (line->dirty)
                 {
                     file << ", Dirty";
                 }

@@ -1,12 +1,17 @@
+#pragma once
+
 #include <iostream>
 #include <vector>
 #include <string>
 #include <fstream>
 #include <sstream>
 #include <climits>
+#include <memory>
 #include <unordered_map>
 
 using namespace std;
+
+class ReplacementPolicy;
 
 class cache_line
 {
@@ -27,7 +32,7 @@ public:
         tag = "";
     }
 
-    void setTag(string tag)
+    void setTag(const string &tag)
     {
         this->tag = tag;
     }
@@ -48,12 +53,13 @@ class cache
 public:
     int hits;
     int misses;
-    unordered_map<int, vector<cache_line *> > table;
+    unordered_map<int, vector<unique_ptr<cache_line> > > table;
     int cache_size;
     int block_size;
     int associativity;
     string write_back_policy;
     string replacement_policy;
+    unique_ptr<ReplacementPolicy> policy;
 
     cache(int cache_size, int block_size, int associativity, string write_back_policy, string replacement_policy)
     {
@@ -65,14 +71,20 @@ public:
         this->hits = 0;
         this->misses = 0;
     }
+
+    cache(const cache &) = delete;
+    cache &operator=(const cache &) = delete;
+    cache(cache &&) noexcept;
+    cache &operator=(cache &&) noexcept;
+    ~cache();
 };
 
-cache *enableCache(string file_name);
+unique_ptr<cache> enableCache(const string &file_name);
 
-void printCacheStatus(cache *newCache);
+void printCacheStatus(const cache *newCache);
 
 void invalidateCache(cache *newCache);
 
-void printCacheStats(cache *newCache);
+void printCacheStats(const cache *newCache);
 
-void dumpCache(cache *newCache, string file_name);
+void dumpCache(const cache *newCache, const string &file_name);

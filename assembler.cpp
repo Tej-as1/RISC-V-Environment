@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <bitset>
 #include <stack>
-#include "assembler.h"
+#include "assembler.hpp"
 using namespace std;
 
 /*
@@ -48,7 +48,7 @@ bool safeStoi(string s, int line, int base)
         }
         return true;
     }
-    catch (exception e)
+    catch (const exception &)
     {
         cout << "Line " << line << ": Invalid number " << s << " cannot be stored in 32 bits" << endl;
         exit(1);

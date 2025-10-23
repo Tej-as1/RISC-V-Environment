@@ -10,19 +10,39 @@
 #include <unordered_map>
 #include <bitset>
 #include <stack>
+#include <optional>
+#include <memory>
 #include <math.h>
 #include "simulator.h"
+#include "replacement_policy.h"
 
 using namespace std;
 
-long int registers[32]; // 32 registers
-unsigned long memsize = 0x50000;
-unsigned char memory[0x50000];   // byte addressable memory
+constexpr int REGISTER_COUNT = 32;
+constexpr unsigned long MEM_SIZE = 0x50000;
+
+enum class OpType
+{
+    R,
+    I,
+    Load,
+    S,
+    B,
+    J,
+    LUI,
+    AUIPC,
+    Unknown
+};
+
+long int registers[REGISTER_COUNT]; // 32 registers
+unsigned long memsize = MEM_SIZE;
+unsigned char memory[MEM_SIZE];   // byte addressable memory
 vector<pair<int, string> > lines; // stores the pc and the line
 int mainPC = 0;
 stack<pair<string, int> > st;          // stores the function name and the previous pc value
 unordered_map<int, bool> breakpoints; // stores breakpoint status for each line
 unordered_map<std::string, std::string> opcode;
+unordered_map<std::string, OpType> opType;
 unordered_map<int, int> labelIndex;
 unordered_map<int, string> inverseLabel;
 unordered_map<string, string> alias;
@@ -32,8 +52,6 @@ bool funcCall = false;            // stores whether a function call is made or n
 bool funcReturn = false;          // stores whether a function return is made or not and is changed after use
 int memLines = 0;                 // number of lines for .data section (includes one line for .text )
 string fileName = "";
-
-int timer = 0;
 
 void setPc(int pc)
 {
@@ -60,11 +78,11 @@ pair<long, bool> getDec(string s)
                     err = true;
                 }
             }
-            catch (invalid_argument)
+            catch (const invalid_argument &)
             {
                 err = true;
             }
-            catch (out_of_range)
+            catch (const out_of_range &)
             {
                 err = true;
             }
@@ -79,11 +97,11 @@ pair<long, bool> getDec(string s)
                     err = true;
                 }
             }
-            catch (invalid_argument)
+            catch (const invalid_argument &)
             {
                 err = true;
             }
-            catch (out_of_range)
+            catch (const out_of_range &)
             {
                 err = true;
             }
@@ -98,11 +116,11 @@ pair<long, bool> getDec(string s)
                     err = true;
                 }
             }
-            catch (invalid_argument)
+            catch (const invalid_argument &)
             {
                 err = true;
             }
-            catch (out_of_range)
+            catch (const out_of_range &)
             {
                 err = true;
             }
@@ -423,6 +441,16 @@ void initialiseMaps()
     alias["t4"] = "x29";
     alias["t5"] = "x30";
     alias["t6"] = "x31";
+
+    opType["0110011"] = OpType::R;
+    opType["0010011"] = OpType::I;
+    opType["0000011"] = OpType::Load;
+    opType["1100111"] = OpType::Load;
+    opType["0100011"] = OpType::S;
+    opType["1100011"] = OpType::B;
+    opType["1101111"] = OpType::J;
+    opType["0110111"] = OpType::LUI;
+    opType["0010111"] = OpType::AUIPC;
 }
 
 /*
@@ -475,7 +503,7 @@ long int ALU(long int v1, long int v2, string instr)
 /*
     A function to check if a string can be converted to integer or not
 */
-bool safeStoi(string s, int base)
+bool safeStoi(const string &s, int base)
 {
     try
     {
@@ -499,7 +527,7 @@ bool safeStoi(string s, int base)
         }
         return true;
     }
-    catch (exception e)
+    catch (const exception &)
     {
         return false;
     }
@@ -540,16 +568,13 @@ string decToHex(long int num)
     considering the safe conversion and returning an error if
     the conversion is not possible
 */
-pair<int, bool> hexToInt(string hex, int line)
+optional<int> hexToInt(const string &hex, int line)
 {
     if (safeStoi(hex, 16))
     {
-        return make_pair(stoi(hex, 0, 16), false);
+        return stoi(hex, 0, 16);
     }
-    else
-    {
-        return make_pair(0, true);
-    }
+    return nullopt;
 }
 
 /*
@@ -557,16 +582,13 @@ pair<int, bool> hexToInt(string hex, int line)
     considering the safe conversion and returning an error if
     the conversion is not possible
 */
-pair<int, bool> binToInt(string bin, int line)
+optional<int> binToInt(const string &bin, int line)
 {
     if (safeStoi(bin, 2))
     {
-        return make_pair(stoi(bin, 0, 2), false);
+        return stoi(bin, 0, 2);
     }
-    else
-    {
-        return make_pair(0, true);
-    }
+    return nullopt;
 }
 
 /*
@@ -588,7 +610,7 @@ bool checkRegister(int reg, int line)
     It also checks if the register is in the range of 0 to 31
     and returns with an error if the register is not found.
 */
-int getRegister(string reg, unordered_map<string, string> alias, int line)
+int getRegister(const string &reg, const unordered_map<string, string> &alias, int line)
 {
     if (reg[0] == 'x')
     {
@@ -604,9 +626,9 @@ int getRegister(string reg, unordered_map<string, string> alias, int line)
     }
     else
     {
-        if (alias.find(reg) != alias.end() && safeStoi(alias[reg].substr(1), 10))
+        if (alias.find(reg) != alias.end() && safeStoi(alias.at(reg).substr(1), 10))
         {
-            return stoi(alias[reg].substr(1));
+            return stoi(alias.at(reg).substr(1));
         }
         else
         {
@@ -622,7 +644,7 @@ int getRegister(string reg, unordered_map<string, string> alias, int line)
     The boolean value is true if there is an error in the arguments.
     The vector of strings contains the arguments extracted from the args string.
 */
-pair<vector<string>, bool> getArguments(int line, int count, string args, bool flag)
+pair<vector<string>, bool> getArguments(int line, int count, const string &args, bool flag)
 {
     vector<string> arguments;
     bool err = false;
@@ -733,7 +755,7 @@ pair<vector<string>, bool> getArguments(int line, int count, string args, bool f
     The boolean value is true if there is an error in the immediate value.
     The integer value is the immediate value extracted from the string.
 */
-pair<int, bool> getImmediate(string str, int pc, unordered_map<string, int> label, bool flag)
+pair<int, bool> getImmediate(const string &str, int pc, const unordered_map<string, int> &label, bool flag)
 {
     int imm, neg = 0;
     int line = pc / 4 + 1 + memLines;
@@ -746,7 +768,7 @@ pair<int, bool> getImmediate(string str, int pc, unordered_map<string, int> labe
     {
         if (label.find(str) != label.end())
         {
-            imm = (label[str] - pc);
+            imm = (label.at(str) - pc);
             return make_pair(imm, true);
         }
         else
@@ -757,27 +779,21 @@ pair<int, bool> getImmediate(string str, int pc, unordered_map<string, int> labe
     }
     else if ((str[0] == '0' && (str[1] == 'x' || str[1] == 'X')) || (neg && str[1] == '0' && (str[2] == 'x' || str[2] == 'X')))
     {
-        pair<int, bool> res = hexToInt(str, 16);
-        if (res.second)
+        optional<int> res = hexToInt(str, 16);
+        if (!res)
         {
             return make_pair(0, true);
         }
-        else
-        {
-            imm = res.first;
-        }
+        imm = *res;
     }
     else if ((str[0] == '0' && (str[1] == 'b' || str[1] == 'B')) || (neg && str[1] == '0' && (str[2] == 'b' || str[2] == 'B')))
     {
-        pair<int, bool> res = binToInt(str, 2);
-        if (res.second)
+        optional<int> res = binToInt(str, 2);
+        if (!res)
         {
             return make_pair(0, true);
         }
-        else
-        {
-            imm = res.first;
-        }
+        imm = *res;
     }
     else if (safeStoi(str, 10))
     {
@@ -864,7 +880,8 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
         cout << "Line " << (pc / 4 + 1) << ": Instruction " << instr << " not found" << endl;
         return make_pair(-1, flag);
     }
-    if (opcode[instr] == "0110011") // R type instructions and,xor,or,add,sub,sll,srl,sra,slt,sltu
+    OpType type = opType[opcode[instr]];
+    if (type == OpType::R) // R type instructions and,xor,or,add,sub,sll,srl,sra,slt,sltu
     {
         vector<string> arguments;
         bool err;
@@ -894,7 +911,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
         }
         registers[rd] = ALU(registers[rs1], registers[rs2], instr);
     }
-    else if (opcode[instr] == "0010011") // I type instructions addi, andi, ori, xori, slti, sltiu, slli, srli, srai
+    else if (type == OpType::I) // I type instructions addi, andi, ori, xori, slti, sltiu, slli, srli, srai
     {
         vector<string> arguments;
         int count = 0;
@@ -933,14 +950,14 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
         }
         if (instr == "srai") // special case of srai where the 6 MSB bits are always having value 16
         {
-            pair<int, bool> res = hexToInt("0x10", pc / 4 + 1);
-            if (res.second)
+            optional<int> res = hexToInt("0x10", pc / 4 + 1);
+            if (!res)
             {
                 cout << "Line " << (pc / 4 + 1) << ": Invalid immediate" << endl;
                 return make_pair(-1, flag);
             }
 
-            int imm_6_11 = res.first;
+            int imm_6_11 = *res;
 
             int imm_0_5 = imm & 63;
 
@@ -952,7 +969,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
         }
         registers[rd] = ALU(registers[rs1], imm, instr);
     }
-    else if (opcode[instr] == "0000011" || opcode[instr] == "1100111") // Load type ld lh lw ....
+    else if (type == OpType::Load) // Load type ld lh lw ....
     {
         vector<string> arguments;
         int count = 0;
@@ -1079,7 +1096,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
                 return make_pair(-1, flag);
             }
 
-            for (auto i : newCache->table[idx])
+            for (auto &i : newCache->table[idx])
             {
                 if (i->tag == tag && i->valid)
                 {
@@ -1092,12 +1109,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
                     // file << "R: Address: " << hex << "0x" << address << ", Set: 0x" << idx << ", Hit, Tag: 0x" << stoul(tag, 0, 2) << ", " << (i->dirty ? "Dirty" : "Clean") << endl;
                     // file.close();
 
-                    // updated the timer of access of the block
-                    if (newCache->replacement_policy == "LRU")
-                    {
-                        timer++;
-                        i->toa = timer;
-                    }
+                    newCache->policy->onAccess(*i);
 
                     if (rd == 0)
                     {
@@ -1147,35 +1159,10 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
             }
             //cout << "Found Empty Block: " << emptyBlock << endl;
 
-            // if empty block not found
+            // if empty block not found, let the replacement policy pick a victim
             if (emptyBlock == -1)
             {
-                if (newCache->replacement_policy == "RANDOM")
-                {
-                    emptyBlock = rand() % newCache->associativity;
-                }
-
-                else if (newCache->replacement_policy == "LRU" || newCache->replacement_policy == "FIFO")
-                {
-                    int min = INT_MAX;
-                    for (auto i : newCache->table[idx])
-                    {
-                        if (i->toa < min)
-                        {
-                            min = i->toa;
-                        }
-                    }
-                    int it = 0;
-                    for (auto i : newCache->table[idx])
-                    {
-                        if (i->toa == min)
-                        {
-                            emptyBlock = it;
-                            break;
-                        }
-                        it++;
-                    }
-                }
+                emptyBlock = newCache->policy->victim(newCache->table[idx]);
             }
             //cout << "Found Empty Block 1: " << emptyBlock << endl;
             // updating memory if the block is dirty
@@ -1199,13 +1186,9 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
             newCache->table[idx][emptyBlock]->tag = tag;
             newCache->table[idx][emptyBlock]->valid = true;
 
-            if (newCache->replacement_policy == "FIFO" || newCache->replacement_policy == "LRU")
-            {
-                timer++;
-                newCache->table[idx][emptyBlock]->toa = timer;
-            }
+            newCache->policy->onInsert(*newCache->table[idx][emptyBlock]);
 
-            for (auto i : newCache->table[idx])
+            for (auto &i : newCache->table[idx])
             {
                 if (i->tag == tag && i->valid)
                 {
@@ -1252,7 +1235,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
             }
         }
     }
-    else if (opcode[instr] == "0100011") // S type
+    else if (type == OpType::S) // S type
     {
         vector<string> arguments;
         int count = 0;
@@ -1339,7 +1322,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
                 return make_pair(-1, flag);
             }
 
-            for (auto i : newCache->table[idx])
+            for (auto &i : newCache->table[idx])
             {
                 if (i->tag == tag && i->valid)
                 {
@@ -1364,11 +1347,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
                     }
 
                     //file.close();
-                    if (newCache->replacement_policy == "LRU")
-                    {
-                        timer++;
-                        i->toa = timer;
-                    }
+                    newCache->policy->onAccess(*i);
 
                     // change the value in the cache
                     for (int k = 0; k < size; k++)
@@ -1398,35 +1377,10 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
                 }
             }
 
-            // if empty block not found
+            // if empty block not found, let the replacement policy pick a victim
             if (emptyBlock == -1)
             {
-                if (newCache->replacement_policy == "RANDOM")
-                {
-                    emptyBlock = rand() % newCache->associativity;
-                }
-
-                else if (newCache->replacement_policy == "LRU" || newCache->replacement_policy == "FIFO")
-                {
-                    int min = INT_MAX;
-                    for (auto i : newCache->table[idx])
-                    {
-                        if (i->toa < min)
-                        {
-                            min = i->toa;
-                        }
-                    }
-                    int it = 0;
-                    for (auto i : newCache->table[idx])
-                    {
-                        if (i->toa == min)
-                        {
-                            emptyBlock = it;
-                            break;
-                        }
-                        it++;
-                    }
-                }
+                emptyBlock = newCache->policy->victim(newCache->table[idx]);
             }
 
             if (newCache->write_back_policy == "WB") // follow write allocate policy if write back
@@ -1453,13 +1407,9 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
                 newCache->table[idx][emptyBlock]->valid = true;
                 newCache->table[idx][emptyBlock]->dirty = true;
 
-                if (newCache->replacement_policy == "FIFO" || newCache->replacement_policy == "LRU")
-                {
-                    timer++;
-                    newCache->table[idx][emptyBlock]->toa = timer;
-                }
+                newCache->policy->onInsert(*newCache->table[idx][emptyBlock]);
 
-                for (auto i : newCache->table[idx])
+                for (auto &i : newCache->table[idx])
                 {
                     if (i->tag == tag && i->valid)
                     {
@@ -1491,7 +1441,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
             }
         }
     }
-    else if (opcode[instr] == "1100011") // B type beq,bge,blt,bne,bltu,bgeu
+    else if (type == OpType::B) // B type beq,bge,blt,bne,bltu,bgeu
     {
         vector<string> arguments;
         bool err;
@@ -1564,7 +1514,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
             return make_pair(0, flag);
         }
     }
-    else if (opcode[instr] == "1101111") // J type jal
+    else if (type == OpType::J) // J type jal
     {
         vector<string> arguments;
         int count = 0;
@@ -1609,7 +1559,7 @@ pair<int, bool> convert(string line, int pc, bool step, bool cacheEnabled, cache
         registers[rd] = pc + 4;
         return make_pair(pc + imm, true);
     }
-    else if (opcode[instr] == "0110111") // lui
+    else if (type == OpType::LUI) // lui
     {
         pair<vector<string>, bool> res = getArguments(pc / 4 + 1, 2, args, false);
         bool err = res.second;
@@ -1975,6 +1925,8 @@ void showStack()
 
 
 void printCacheRes(cache* newCache){
+    if (newCache == nullptr)
+        return;
     cout << newCache->hits << endl;
     cout << newCache->misses << endl;
 }
